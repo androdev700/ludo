@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ludo scene dev harness</title>
+<script type="importmap">
+{ "imports": { "three": "/vendor/three/three.module.js" } }
+</script>
+<style>
+  html, body { margin: 0; height: 100%; background: #07080b; color: #ddd; font: 12px/1.3 system-ui, sans-serif; overflow: hidden; }
+  #wrap { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #dbg { position: absolute; inset: 0; pointer-events: none; }
+  .ol { position: absolute; box-sizing: border-box; border: 1px dashed #76ff03; }
+  .ol.free { border-color: #4dd0e1; }
+  .ins { position: absolute; background: rgba(255,255,255,.06); }
+  .corner { position: absolute; padding: 3px 8px; border-radius: 10px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.3); }
+  #panel { position: fixed; top: 8px; left: 8px; z-index: 2; max-width: min(560px, calc(100vw - 16px)); display: flex; flex-wrap: wrap; gap: 4px;
+           background: rgba(10,12,16,.82); padding: 8px; border-radius: 10px; border: 1px solid #333; }
+  #panel.collapsed > :not(#toggle) { display: none; }
+  #panel button, #panel select { font: inherit; background: #23272f; color: #eee; border: 1px solid #444; border-radius: 6px; padding: 4px 7px; cursor: pointer; }
+  #panel button:hover { background: #313744; }
+  #log { flex-basis: 100%; color: #9fb4d0; min-height: 1.3em; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="dbg"></div>
+</div>
+<div id="panel">
+  <button id="toggle">☰</button>
+  <label>me <select id="persp">
+    <option value="-1">spectator</option><option value="0">0 red</option><option value="1">1 green</option>
+    <option value="2">2 yellow</option><option value="3">3 blue</option>
+  </select></label>
+  <button data-a="sync2">sync 2p</button>
+  <button data-a="sync3">sync 3p</button>
+  <button data-a="sync4">sync 4p</button>
+  <button data-a="empty">sync empty</button>
+  <button data-a="roll">roll</button>
+  <button data-a="move">move random</button>
+  <button data-a="enter">enter</button>
+  <button data-a="capture">capture demo</button>
+  <button data-a="movable">setMovable</button>
+  <button data-a="turn">full turn</button>
+  <button data-a="active">next active</button>
+  <button data-a="celebrate">celebrate</button>
+  <button data-a="stack">stack demo</button>
+  <button data-a="insets">insets</button>
+  <button data-a="outlines">outlines</button>
+  <div id="log"></div>
+</div>
+<script type="module">
+import { createStage } from './js/scene/stage.js';
+import { YARD, HOME, globalIndex, SAFE_SQUARES } from '/shared/board.js';
+
+const canvas = document.getElementById('c');
+const stage = createStage(canvas);
+window.stage = stage;
+const logEl = document.getElementById('log');
+const log = (s) => { logEl.textContent = s; console.log(s); };
+const rnd = (n) => Math.floor(Math.random() * n);
+const COLORS = ['red', 'green', 'yellow', 'blue'];
+
+let state = { players: [], tokens: {}, dice: null, diceSeat: null };
+let active = null;
+let showInsets = false;
+let showOutlines = true;
+
+function randomState(n) {
+  const seats = [0, 2, 1, 3].slice(0, n).sort(() => Math.random() - 0.5);
+  const tokens = {};
+  const shared = rnd(50);
+  for (const s of seats) {
+    tokens[s] = [0, 1, 2, 3].map(() => {
+      const r = Math.random();
+      if (r < 0.3) return YARD;
+      if (r < 0.4) return HOME;
+      if (r < 0.5) return 51 + rnd(5);
+      return rnd(51);
+    });
+  }
+  // A couple of tokens share a square so clustering shows up.
+  const s0 = seats[0];
+  tokens[s0][0] = tokens[s0][1] = shared;
+  const s1 = seats[1];
+  tokens[s1][2] = (globalIndex(s0, shared) - 13 * s1 + 52 * 2) % 52;
+  return { players: seats, tokens, dice: 1 + rnd(6), diceSeat: seats[0] };
+}
+
+function sync(s) {
+  state = s;
+  stage.sync(state);
+  log(`sync players=[${s.players}] tokens=${JSON.stringify(s.tokens)}`);
+}
+
+async function moveToken(seat, t, steps) {
+  const from = state.tokens[seat][t];
+  if (from >= HOME) return false;
+  const to = from === YARD ? 0 : Math.min(HOME, from + steps);
+  if (to === from) return false;
+  state.tokens[seat][t] = to;
+  log(`move ${COLORS[seat]} #${t} ${from} -> ${to}`);
+  const ok = await stage.move(seat, t, from, to);
+  const g = globalIndex(seat, to);
+  if (ok && g !== null && !SAFE_SQUARES.has(g)) {
+    for (const s of state.players) {
+      if (s === seat) continue;
+      for (let k = 0; k < 4; k++) {
+        if (globalIndex(s, state.tokens[s][k]) === g) {
+          const f = state.tokens[s][k];
+          state.tokens[s][k] = YARD;
+          log(`capture ${COLORS[s]} #${k}`);
+          await stage.capture(s, k, f);
+        }
+      }
+    }
+  }
+  if (to === HOME) stage.celebrate(seat);
+  return ok;
+}
+
+function movableOf(seat, value) {
+  return [0, 1, 2, 3].filter((t) => {
+    const p = state.tokens[seat][t];
+    if (p === YARD) return value === 6;
+    return p < HOME && p + value <= HOME;
+  });
+}
+
+const actions = {
+  sync2: () => sync(randomState(2)),
+  sync3: () => sync(randomState(3)),
+  sync4: () => sync(randomState(4)),
+  empty: () => sync({ players: [], tokens: {}, dice: null, diceSeat: null }),
+  async roll() {
+    if (!state.players.length) return log('sync first');
+    const seat = active ?? state.players[rnd(state.players.length)];
+    const v = 1 + rnd(6);
+    state.dice = v;
+    state.diceSeat = seat;
+    log(`roll ${COLORS[seat]} -> ${v}`);
+    const ok = await stage.roll(seat, v);
+    log(`roll ${COLORS[seat]} -> ${v} done (${ok})`);
+  },
+  async move() {
+    const opts = [];
+    for (const s of state.players) for (let t = 0; t < 4; t++) if (state.tokens[s][t] >= 0 && state.tokens[s][t] < HOME) opts.push([s, t]);
+    if (!opts.length) return log('nothing on the track');
+    const [s, t] = opts[rnd(opts.length)];
+    await moveToken(s, t, 1 + rnd(6));
+  },
+  async enter() {
+    for (const s of state.players) for (let t = 0; t < 4; t++) if (state.tokens[s][t] === YARD) return moveToken(s, t, 6);
+    log('no token in a yard');
+  },
+  async capture() {
+    sync({ players: [0, 2], tokens: { 0: [10, YARD, YARD, YARD], 2: [33, YARD, 5, HOME] }, dice: null, diceSeat: null });
+    await stage.roll(2, 3);
+    state.dice = 3;
+    state.diceSeat = 2;
+    await moveToken(2, 0, 3);
+  },
+  movable() {
+    if (!state.players.length) return log('sync first');
+    const seat = active ?? state.players[0];
+    const v = state.dice ?? 6;
+    let list = movableOf(seat, v);
+    if (!list.length) list = [0, 1, 2, 3].filter((t) => state.tokens[seat][t] < HOME);
+    stage.setMovable(seat, list, (t) => {
+      log(`onPick ${COLORS[seat]} #${t}`);
+      moveToken(seat, t, v);
+    });
+    log(`setMovable ${COLORS[seat]} [${list}] (value ${v}) - tap a glowing token`);
+  },
+  async turn() {
+    if (!state.players.length) sync(randomState(4));
+    const seat = active ?? state.players[0];
+    stage.setActive(seat);
+    active = seat;
+    const v = Math.random() < 0.4 ? 6 : 1 + rnd(6);
+    state.dice = v;
+    state.diceSeat = seat;
+    await stage.roll(seat, v);
+    const list = movableOf(seat, v);
+    if (!list.length) return log(`${COLORS[seat]} rolled ${v}: no moves`);
+    stage.setMovable(seat, list, (t) => {
+      log(`picked #${t}`);
+      moveToken(seat, t, v);
+    });
+    log(`${COLORS[seat]} rolled ${v}: pick one of [${list}]`);
+  },
+  active() {
+    if (!state.players.length) return log('sync first');
+    const order = state.players;
+    const i = active == null ? 0 : (order.indexOf(active) + 1) % (order.length + 1);
+    active = i < order.length ? order[i] : null;
+    stage.setActive(active);
+    log(`active ${active == null ? 'none' : COLORS[active]}`);
+  },
+  celebrate() {
+    const seat = active ?? state.players[0] ?? 0;
+    stage.celebrate(seat).then((ok) => log(`celebrate ${COLORS[seat]} done (${ok})`));
+  },
+  stack() {
+    sync({ players: [0, 1, 2, 3], tokens: { 0: [8, 8, 8, 8], 1: [8 - 13 + 52, 0, YARD, HOME], 2: [HOME, HOME, HOME, 52], 3: [5, 5, 20, YARD] }, dice: 4, diceSeat: 3 });
+  },
+  insets() {
+    showInsets = !showInsets;
+    applyInsets();
+  },
+  outlines() {
+    showOutlines = !showOutlines;
+    drawDebug();
+  },
+};
+
+function currentInsets() {
+  if (!showInsets) return { top: 0, right: 0, bottom: 0, left: 0 };
+  const portrait = innerHeight > innerWidth;
+  return portrait ? { top: 64, right: 0, bottom: 150, left: 0 } : { top: 56, right: 220, bottom: 0, left: 0 };
+}
+
+function applyInsets() {
+  stage.setInsets(currentInsets());
+  drawDebug();
+}
+
+const dbg = document.getElementById('dbg');
+function drawDebug() {
+  dbg.innerHTML = '';
+  if (!showOutlines) return;
+  const I = currentInsets();
+  const box = (cls, l, t, w, h) => {
+    const d = document.createElement('div');
+    d.className = cls;
+    Object.assign(d.style, { left: l + 'px', top: t + 'px', width: w + 'px', height: h + 'px' });
+    dbg.appendChild(d);
+    return d;
+  };
+  if (I.top) box('ins', 0, 0, innerWidth, I.top);
+  if (I.bottom) box('ins', 0, innerHeight - I.bottom, innerWidth, I.bottom);
+  if (I.right) box('ins', innerWidth - I.right, 0, I.right, innerHeight);
+  const r = stage.boardRect();
+  box('ol', r.l, r.t, r.r - r.l, r.b - r.t);
+  for (let s = 0; s < 4; s++) {
+    const c = stage.cornerOf(s);
+    const d = document.createElement('div');
+    d.className = 'corner';
+    d.textContent = `${s} ${COLORS[s]} (${c})`;
+    d.style[c[0] === 't' ? 'top' : 'bottom'] = (c[0] === 't' ? r.t : innerHeight - r.b) + 4 + 'px';
+    d.style[c[1] === 'l' ? 'left' : 'right'] = (c[1] === 'l' ? r.l : innerWidth - r.r) + 4 + 'px';
+    dbg.appendChild(d);
+  }
+}
+
+stage.onLayout(drawDebug);
+stage.onDiceTap(() => {
+  log('onDiceTap');
+  if (active != null) actions.turn();
+});
+
+document.getElementById('persp').addEventListener('change', (e) => {
+  stage.setPerspective(Number(e.target.value));
+  drawDebug();
+});
+document.getElementById('panel').addEventListener('click', (e) => {
+  if (e.target.id === 'toggle') return e.currentTarget.classList.toggle('collapsed');
+  const a = e.target.dataset?.a;
+  if (a && actions[a]) actions[a]();
+});
+addEventListener('resize', () => requestAnimationFrame(applyInsets));
+
+stage.setPerspective(-1);
+sync(randomState(4));
+drawDebug();
+</script>
+</body>
+</html>
