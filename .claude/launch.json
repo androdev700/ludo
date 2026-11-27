@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "ludo", "runtimeExecutable": "npm", "runtimeArgs": ["start", "--", "--port", "3100"], "port": 3100 }
+    { "name": "ludo", "runtimeExecutable": "npm", "runtimeArgs": ["start", "--", "--port", "3100"], "port": 3100 },
+    { "name": "ludo-share", "runtimeExecutable": "npm", "runtimeArgs": ["run", "share", "--", "--port", "3100"], "port": 3100 }
   ]
 }
